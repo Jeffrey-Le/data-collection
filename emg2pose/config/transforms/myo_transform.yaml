@@ -1,0 +1,27 @@
+# @package _global_
+
+to_tensor:
+  _target_: emg2pose.transforms.ExtractToTensor
+  field: emg
+
+# 16 -> 8 (simulate Myo)
+downsample_to_8:
+  _target_: emg2pose.transforms.ChannelDownsampling
+  downsampling: 2
+
+# 8 -> 16 (restore shape for 16-ch models)
+upsample_to_16:
+  _target_: emg2pose.transforms.ChannelUpsampling
+  method: interpolate # zeros | duplicate | interpolate
+
+transforms:
+  train:
+    - ${to_tensor}
+  val:
+    - ${to_tensor}
+
+  # TEST ONLY: emulate Myo-like sensing but keep 16-ch input shape
+  test:
+    - ${to_tensor}
+    - ${downsample_to_8}
+    - ${upsample_to_16}

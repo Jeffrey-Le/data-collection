@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Conda
+.conda/
+
+# Sessions output
+sessions/
+
+# IDE
+.vscode/
+.idea/
+
+# Claude Code local data
+.claude/

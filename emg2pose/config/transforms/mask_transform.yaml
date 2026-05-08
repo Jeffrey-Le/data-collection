@@ -1,0 +1,22 @@
+# @package _global_
+
+to_tensor:
+  _target_: emg2pose.transforms.ExtractToTensor
+  field: emg
+
+mask_8:
+  _target_: emg2pose.transforms.MaskToEightInformativeChannels
+  method: interpolate # zeros | duplicate | interpolate
+  informative: even # even | odd
+
+transforms:
+  train:
+    - ${to_tensor}
+    - _target_: emg2pose.transforms.RotationAugmentation
+
+  val:
+    - ${to_tensor}
+
+  test:
+    - ${to_tensor}
+    - ${mask_8}

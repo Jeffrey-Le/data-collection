@@ -1,0 +1,19 @@
+# @package _global_
+to_tensor:
+  _target_: emg2pose.transforms.ExtractToTensor
+  field: emg
+
+quantize_8bit:
+  _target_: emg2pose.transforms.QuantizeEMG
+  bits: 2
+  per_channel: False
+
+transforms:
+  train:
+    - ${to_tensor}
+    - _target_: emg2pose.transforms.RotationAugmentation
+  val:
+    - ${to_tensor}
+  test:
+    - ${to_tensor}
+    - ${quantize_8bit}
