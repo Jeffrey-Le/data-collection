@@ -1,6 +1,6 @@
 # data-collection
 
-Records synchronised **sEMG** (Myo dongle, 8 channels, 200 Hz) and **hand joint angles** (webcam + MediaPipe, 20 DOF) and saves them as HDF5 files in the `emg2pose` dataset format.
+Records synchronised **sEMG** (Myo armband, 8 channels, 200 Hz) and **hand joint angles** (webcam + MediaPipe, 20 DOF) and saves them as HDF5 files in the `emg2pose` dataset format, with a companion MP4 video.
 
 ## Requirements
 
@@ -17,7 +17,7 @@ conda env create -f environment.yml
 conda activate data-collection
 ```
 
-**2. Install emg2pose and UmeTrack** (vendored in this repo, installed as editable so UmeTrack's internal imports resolve correctly)
+**2. Install emg2pose and UmeTrack** (vendored in this repo)
 
 ```bash
 pip install -e ./emg2pose
@@ -26,55 +26,154 @@ pip install -e ./emg2pose/emg2pose/UmeTrack
 
 ## Running
 
+Plug in the Myo dongle first, then launch:
+
 ```bash
 conda activate data-collection
 python collect.py
 ```
 
-Plug in the Myo dongle before launching. The app connects to the dongle on startup — if it fails to connect, restart with the dongle plugged in.
+The app opens fullscreen. The Myo connects automatically on startup — if it fails, restart with the dongle plugged in.
 
-## Recording protocol
+---
 
-Once you click **Start Recording**, the session runs automatically for 70 seconds:
+## Workflow
 
-| Time | Phase | Instruction |
-|------|-------|-------------|
-| 0–10 s | REST | Hand relaxed, no movement |
-| 10–60 s | OPEN / CLOSE cycle | Repeating 7 s cycle: open (2 s) → close to grasp (2 s) → hold (1 s) → open (2 s) |
-| 60–70 s | REST | Hand flat, relaxed |
-| 70 s | AUTO-STOP | Session saved automatically |
+### 1. Landing page
 
-A beep sounds on each phase change. The current phase and countdown are shown in the control panel.
+Two buttons:
+
+- **Start New Session** — begins the participant intake flow.
+- **Review Old Sessions** — opens the session browser without starting a new recording.
+
+### 2. Participant Information
+
+Fill in the participant's details before any recording begins:
+
+| Field | Notes |
+|-------|-------|
+| Participant ID | Short identifier, e.g. `P001`. Used in all filenames for this session. |
+| Age | Integer, 18–99. |
+| Dominant hand | Left or Right. |
+| Consent | Must be checked before proceeding. |
+
+Click **Begin Session →** to continue.
+
+### 3. Recording
+
+This is the main data collection page. It is split into two halves:
+
+- **Left** — live webcam feed showing the participant's hand.
+- **Right** — controls panel and real-time phase display.
+
+#### Before recording
+
+Use the **Recording Setup** section (collapsible) to configure each trial:
+
+| Setting | Options |
+|---------|---------|
+| Routine | Short Hold (5 s grasp) or Long Hold (10 s grasp) |
+| Gesture | Grasp · Index Pick · Index Press |
+| Hand | Left or Right |
+| Rep # | Trial number within this gesture/session |
+
+#### During recording
+
+Click **Start Recording**. The app runs a fixed 70-second protocol automatically — no interaction needed during the trial:
+
+| Time | Phase | What to do |
+|------|-------|------------|
+| 0–5 s | REST BASELINE | Hand relaxed on table, no movement |
+| 5–65 s | OPEN / GRASP cycle | Follow the on-screen instruction (see routines below) |
+| 65–70 s | REST BASELINE | Hand flat on table, relaxed |
+| 70 s | AUTO-STOP | Recording saves automatically |
+
+The phase card in the control panel shows the current instruction, a colour-coded background, and a countdown bar. You can also click **Stop & Save** at any time to end early.
+
+#### Routines
+
+| Routine | Cycle length | OPEN phase | GRASP AND HOLD phase |
+|---------|-------------|------------|----------------------|
+| Short Hold | 10 s | 5 s — spread fingers wide | 5 s — curl and hold |
+| Long Hold | 15 s | 5 s — spread fingers wide | 10 s — curl and hold |
+
+#### After each recording
+
+Two small buttons appear once the recording is saved:
+
+- **Review Sessions** — jump to the session browser to check the just-saved file, then return.
+- **Finish Session** — ends the session for this participant and returns to the landing page.
+
+To record another repetition or a different gesture, simply change the settings in Recording Setup and click **Start Recording** again.
+
+### 4. Review
+
+Browse all saved sessions from the left-hand list (most recent first). Selecting a session loads:
+
+- **Video** — webcam recording, playable in sync.
+- **3D hand mesh** — joint angles rendered as a skinned hand model.
+- **EMG envelope** — all 8 channels plotted for the full session.
+
+Use the playback controls to play/pause, skip ±5 s, scrub the timeline, or click directly on the EMG plot to jump to a time point. Press **← Back** to return to wherever you came from (landing or recording page).
+
+---
+
+## Gesture sets
+
+| Gesture | Description |
+|---------|-------------|
+| Grasp | Full-hand power grasp — curl all fingers and thumb around an imaginary object |
+| Index Pick | Precision pinch — bring index fingertip to thumb tip and lift |
+| Index Press | Index fingertip press — extend index finger and press down as if pushing a button |
+
+---
 
 ## Output
 
-Sessions are saved to `C:\Users\kaich\Desktop\dexemg\new_data\` as `session_<timestamp>_<side>.hdf5`.
+Sessions are saved to `sessions/` as:
 
-Each file follows the `Emg2PoseSessionData` schema:
+```
+<participant>_<gesture>_<routine>_<side>_r<nn>_<timestamp>.hdf5
+<participant>_<gesture>_<routine>_<side>_r<nn>_<timestamp>.mp4
+```
+
+Each HDF5 file follows the `Emg2PoseSessionData` schema:
 
 ```
 /emg2pose          (group)
-    attrs: session, user, side, stage, start, end, num_channels, sample_rate, dataset
+    attrs: session, user, side, stage, start, end,
+           num_channels, sample_rate, dataset,
+           video_file, video_fps, handedness, age
     /timeseries    (compound dtype, N rows at EMG rate)
         time          float64
         joint_angles  float32 (20,)
         emg           float32 (8,)
 ```
 
-Joint angles are aligned to the EMG timeline via nearest-neighbour interpolation. A video of the session (`<session>.mp4`) is saved alongside the HDF5.
+Joint angles are aligned to the EMG timeline via nearest-neighbour interpolation.
+
+---
 
 ## File structure
 
 ```
 data-collection/
-├── collect.py          # main app
-├── landmark2angle.py   # MediaPipe landmarks → 20-DOF joint angles (with smoothing)
-├── angles.py           # angle primitives used by landmark2angle
-├── environment.yml     # conda environment spec
-├── emg2pose/           # vendored emg2pose package (Meta, for hand mesh visualisation)
-│   └── emg2pose/
-│       └── UmeTrack/   # vendored UmeTrack (forward kinematics)
-└── sessions/           # intended output directory (app currently writes to dexemg/new_data)
+├── collect.py              # entry point — MainWindow (QStackedWidget)
+├── environment.yml
+├── recorder/
+│   ├── app.py              # RecordingPage
+│   ├── protocol.py         # phase_from_elapsed(), ROUTINES
+│   ├── session.py          # save_session() → HDF5 + MP4
+│   ├── review.py           # ReviewPage
+│   ├── emg_worker.py       # Myo EMG subprocess
+│   └── pages/
+│       ├── landing.py      # LandingPage
+│       └── participant.py  # ParticipantInfoPage
+├── kinematics/
+│   ├── landmark2angle.py   # MediaPipe landmarks → 20-DOF joint angles
+│   └── angles.py           # angle primitives
+├── emg2pose/               # vendored emg2pose (Meta) + UmeTrack
+└── sessions/               # recorded data (gitignored)
 ```
 
 ## Dependencies note
@@ -82,5 +181,5 @@ data-collection/
 | Package | Version | Reason pinned |
 |---------|---------|---------------|
 | mediapipe | 0.10.21 | Newer versions removed the `solutions` API |
-| opencv-python | 4.10.0.84 | Must stay below 4.13 to be compatible with numpy < 2 (mediapipe constraint) |
-| torch | CPU build | Only needed for `emg2pose.visualization` forward kinematics; no GPU required |
+| opencv-python | 4.10.0.84 | Must stay below 4.13 (numpy < 2 constraint from mediapipe) |
+| torch | CPU build | Only needed for `emg2pose.visualization` forward kinematics |

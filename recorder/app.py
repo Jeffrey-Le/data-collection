@@ -17,10 +17,9 @@ from recorder.protocol import phase_from_elapsed, ROUTINES
 from recorder.session import save_session, remux_video, SESSIONS_DIR
 
 GESTURE_SETS = [
-    "OpenClose",
-    "PinchGrasp",
-    "ThumbsUpDownThumbRotationSCWCWP",
-    "FingerIndividuation",
+    "Grasp",
+    "Index Pick",
+    "Index Press",
 ]
 
 # (background, text, progress-bar chunk) per phase
