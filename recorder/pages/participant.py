@@ -48,6 +48,19 @@ class ParticipantInfoPage(QtWidgets.QWidget):
         self.field_age.setFixedHeight(36)
         form.addRow("Age", self.field_age)
 
+        gender_w = QtWidgets.QWidget()
+        gender_l = QtWidgets.QHBoxLayout(gender_w)
+        gender_l.setContentsMargins(0, 0, 0, 0)
+        self.radio_male   = QtWidgets.QRadioButton("Male")
+        self.radio_female = QtWidgets.QRadioButton("Female")
+        self.radio_other  = QtWidgets.QRadioButton("Other")
+        self.radio_male.setChecked(True)
+        gender_l.addWidget(self.radio_male)
+        gender_l.addWidget(self.radio_female)
+        gender_l.addWidget(self.radio_other)
+        gender_l.addStretch()
+        form.addRow("Gender", gender_w)
+
         hand_w = QtWidgets.QWidget()
         hand_l = QtWidgets.QHBoxLayout(hand_w)
         hand_l.setContentsMargins(0, 0, 0, 0)
@@ -99,15 +112,23 @@ class ParticipantInfoPage(QtWidgets.QWidget):
         )
 
     def _on_begin(self):
+        if self.radio_male.isChecked():
+            gender = "male"
+        elif self.radio_female.isChecked():
+            gender = "female"
+        else:
+            gender = "other"
         self.info_confirmed.emit({
             "participant_id": self.field_id.text().strip(),
             "age":            self.field_age.value(),
+            "gender":         gender,
             "handedness":     "right" if self.radio_right.isChecked() else "left",
         })
 
     def reset(self):
         self.field_id.clear()
         self.field_age.setValue(25)
+        self.radio_male.setChecked(True)
         self.radio_right.setChecked(True)
         self.check_consent.setChecked(False)
         self.btn_begin.setEnabled(False)

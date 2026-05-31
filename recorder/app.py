@@ -13,7 +13,7 @@ import emg2pose.visualization as visualization
 
 from kinematics import landmark2angle
 from recorder.emg_worker import myo_worker
-from recorder.protocol import phase_from_elapsed, ROUTINES
+from recorder.protocol import Protocol
 from recorder.session import save_session, remux_video, SESSIONS_DIR
 
 GESTURE_SETS = [
@@ -47,7 +47,7 @@ class RecordingPage(QtWidgets.QWidget):
 
         self.stage       = GESTURE_SETS[0]
         self.side        = "left"
-        self.routine     = ROUTINES[0]
+        self._protocol   = None
         self.session     = ""
         self.dataset     = "custom"
         self.sample_rate = 200.0
@@ -80,11 +80,14 @@ class RecordingPage(QtWidgets.QWidget):
 
     def _init_camera(self, cam_index):
         self.cap               = cv2.VideoCapture(cam_index)
-        self.video_writer      = None
-        self.video_path        = None
-        self.video_file        = ""
-        self.video_frame_count = 0
-        self.video_start_time  = None
+        self.video_writer            = None
+        self.video_path              = None
+        self.video_file              = ""
+        self.video_writer_annotated  = None
+        self.video_path_annotated    = None
+        self.video_file_annotated    = ""
+        self.video_frame_count       = 0
+        self.video_start_time        = None
 
     def _init_mediapipe(self):
         self.hands = mp_hands_lib.solutions.hands.Hands(
@@ -113,22 +116,21 @@ class RecordingPage(QtWidgets.QWidget):
         self.emg_plot_downsample = 2
         self.emg_offsets         = np.arange(8, dtype=np.float32) * 300.0
         self.emg_gain            = 1.0
-        self.emg_env_alpha       = 0.15
 
         buf_len = int(self.emg_window_s * self.emg_fs)
         self._emg_buf       = np.zeros((buf_len, 8), dtype=np.float32)
         self._emg_buf_len   = buf_len
         self._emg_buf_n     = 0
         self._emg_buf_write = 0
-        self._emg_env       = np.zeros(8, dtype=np.float32)
 
         self._mesh_item         = None
         self._mesh_faces        = None
         self._mesh_tick         = 0
         self._mesh_update_every = 2
 
-        self.emg_q    = mp.Queue()
-        self.emg_proc = None
+        self.emg_q         = mp.Queue()
+        self.emg_proc      = None
+        self.emg_available = True
 
     # ------------------------------------------------------------------
     # UI construction
@@ -218,13 +220,9 @@ class RecordingPage(QtWidgets.QWidget):
         self.emg_plot.addLegend()
 
         self._emg_raw_curves = []
-        self._emg_env_curves = []
         for ch in range(8):
             self._emg_raw_curves.append(
-                self.emg_plot.plot(pen=pg.mkPen(width=1), name=f"Ch {ch+1} raw")
-            )
-            self._emg_env_curves.append(
-                self.emg_plot.plot(pen=pg.mkPen(width=2), name=f"Ch {ch+1} env")
+                self.emg_plot.plot(pen=pg.mkPen(width=1), name=f"Ch {ch+1}")
             )
         return self.emg_plot
 
@@ -242,7 +240,7 @@ class RecordingPage(QtWidgets.QWidget):
 
         # session progress
         self.lbl_progress = QtWidgets.QLabel("Recording 0 of 18")
-        self.lbl_progress.setStyleSheet("font-size:13px; color:#555;")
+        self.lbl_progress.setStyleSheet("font-size:10px; color:#aaa;")
         layout.addWidget(self.lbl_progress)
 
         # per-recording form (collapsible)
@@ -251,7 +249,7 @@ class RecordingPage(QtWidgets.QWidget):
         self.btn_setup_toggle.setChecked(True)
         self.btn_setup_toggle.setFlat(True)
         self.btn_setup_toggle.setStyleSheet(
-            "text-align:left; font-weight:bold; font-size:13px; padding:4px 2px;"
+            "text-align:left; font-weight:normal; font-size:10px; color:#aaa; padding:2px 2px;"
         )
         self.btn_setup_toggle.toggled.connect(self._toggle_setup)
         layout.addWidget(self.btn_setup_toggle)
@@ -260,10 +258,6 @@ class RecordingPage(QtWidgets.QWidget):
         rec_form = QtWidgets.QFormLayout(self.setup_body)
         rec_form.setContentsMargins(4, 0, 4, 4)
         rec_form.setSpacing(6)
-
-        self.combo_routine = QtWidgets.QComboBox()
-        self.combo_routine.addItems(ROUTINES)
-        rec_form.addRow("Routine", self.combo_routine)
 
         self.combo_gesture = QtWidgets.QComboBox()
         self.combo_gesture.addItems(GESTURE_SETS)
@@ -290,31 +284,33 @@ class RecordingPage(QtWidgets.QWidget):
         self._refresh_session_label()
 
         # status + timer
-        self.lbl_status = QtWidgets.QLabel("Idle")
-        self.lbl_status.setStyleSheet("font-size:14px; color:#666;")
-        layout.addWidget(self.lbl_status)
+
 
         self.lbl_timer = QtWidgets.QLabel("00:00.0")
-        self.lbl_timer.setStyleSheet("font-size:22px; font-weight:bold; color:#1976d2;")
+        self.lbl_timer.setStyleSheet("font-size:11px; color:#aaa;")
         layout.addWidget(self.lbl_timer)
 
-        # phase card
+        # phase card — expands to fill available height
         self.phase_card = QtWidgets.QFrame()
         self.phase_card.setStyleSheet(
             "QFrame { background:#f5f5f5; border-radius:8px; border:none; }"
         )
+        self.phase_card.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding
+        )
         card_l = QtWidgets.QVBoxLayout(self.phase_card)
-        card_l.setContentsMargins(12, 10, 12, 10)
-        card_l.setSpacing(4)
+        card_l.setContentsMargins(16, 16, 16, 16)
+        card_l.setSpacing(8)
 
-        self.lbl_phase_name = QtWidgets.QLabel("—")
-        self.lbl_phase_name.setStyleSheet("font-size:11px; font-weight:bold; color:#888;")
-        card_l.addWidget(self.lbl_phase_name)
+        card_l.addStretch(1)
 
         self.lbl_phase_instruction = QtWidgets.QLabel("")
-        self.lbl_phase_instruction.setStyleSheet("font-size:17px; font-weight:bold; color:#333;")
+        self.lbl_phase_instruction.setStyleSheet("font-size:64px; font-weight:bold; color:#333;")
         self.lbl_phase_instruction.setWordWrap(True)
+        self.lbl_phase_instruction.setAlignment(QtCore.Qt.AlignCenter)
         card_l.addWidget(self.lbl_phase_instruction)
+
+        card_l.addStretch(1)
 
         bar_row = QtWidgets.QHBoxLayout()
         bar_row.setSpacing(8)
@@ -340,18 +336,29 @@ class RecordingPage(QtWidgets.QWidget):
         layout.addWidget(self.phase_card)
 
         # start/stop below the phase card
+        rec_btn_row = QtWidgets.QHBoxLayout()
+        rec_btn_row.setSpacing(6)
+
         self.btn_record = QtWidgets.QPushButton("Start Recording")
         self.btn_record.setFixedHeight(44)
         self.btn_record.clicked.connect(self.toggle_recording)
-        layout.addWidget(self.btn_record)
+        rec_btn_row.addWidget(self.btn_record)
+
+        self.btn_discard = QtWidgets.QPushButton("Discard")
+        self.btn_discard.setFixedHeight(44)
+        self.btn_discard.setStyleSheet("color:#d32f2f; font-size:12px;")
+        self.btn_discard.setVisible(False)
+        self.btn_discard.clicked.connect(self._discard_recording)
+        rec_btn_row.addWidget(self.btn_discard)
+
+        layout.addLayout(rec_btn_row)
 
         layout.addStretch(1)
 
         # tips — visible only when not recording
         self.lbl_tips = QtWidgets.QLabel(
             "Tips:\n"
-            "• Keep forearm still for cleaner EMG\n"
-            "• RAW EMG is noisy — envelope shows activation"
+            "• Keep forearm still for cleaner EMG"
         )
         self.lbl_tips.setWordWrap(True)
         self.lbl_tips.setStyleSheet("font-size:12px; color:#888;")
@@ -384,10 +391,9 @@ class RecordingPage(QtWidgets.QWidget):
     def _make_session_label(self) -> str:
         pid     = self.participant_info.get("participant_id", "p")
         gesture = self.combo_gesture.currentText()
-        routine = self.combo_routine.currentText().replace(" ", "")
         side    = "L" if self.radio_rec_left.isChecked() else "R"
         num     = self.recording_count + 1
-        return f"{pid}_{gesture}_{routine}_{side}_r{num:02d}_{int(time.time())}"
+        return f"{pid}_{gesture}_{side}_r{num:02d}_{int(time.time())}"
 
     def _refresh_session_label(self):
         self.field_session_label.setText(self._make_session_label())
@@ -405,10 +411,8 @@ class RecordingPage(QtWidgets.QWidget):
         self.phase_card.setStyleSheet(
             "QFrame { background:#f5f5f5; border-radius:8px; border:none; }"
         )
-        self.lbl_phase_name.setText("—")
-        self.lbl_phase_name.setStyleSheet("font-size:11px; font-weight:bold; color:#aaa;")
         self.lbl_phase_instruction.setText("")
-        self.lbl_phase_instruction.setStyleSheet("font-size:17px; font-weight:bold; color:#aaa;")
+        self.lbl_phase_instruction.setStyleSheet("font-size:64px; font-weight:bold; color:#aaa;")
         self.phase_bar.setValue(0)
         self.phase_bar.setStyleSheet(
             "QProgressBar { background:rgba(0,0,0,0.1); border:none; border-radius:3px; }"
@@ -421,13 +425,9 @@ class RecordingPage(QtWidgets.QWidget):
         self.phase_card.setStyleSheet(
             f"QFrame {{ background:{bg}; border-radius:8px; border:none; }}"
         )
-        self.lbl_phase_name.setText(action)
-        self.lbl_phase_name.setStyleSheet(
-            f"font-size:11px; font-weight:bold; color:{text};"
-        )
         self.lbl_phase_instruction.setText(hint)
         self.lbl_phase_instruction.setStyleSheet(
-            f"font-size:17px; font-weight:bold; color:{text};"
+            f"font-size:64px; font-weight:bold; color:{text};"
         )
         self.phase_bar.setValue(int(t_next / max(duration, 1e-6) * 1000))
         self.phase_bar.setStyleSheet(
@@ -454,7 +454,20 @@ class RecordingPage(QtWidgets.QWidget):
 
     def _drain_emg_queue(self):
         while not self.emg_q.empty():
-            t_ns, emg = self.emg_q.get()
+            item = self.emg_q.get()
+
+            if item is None:  # sentinel: dongle not found
+                if self.emg_available:
+                    self.emg_available = False
+                    QtWidgets.QMessageBox.warning(
+                        self, "Myo Dongle Not Found",
+                        "The Myo dongle was not detected.\n\n"
+                        "Recording will continue without sEMG data.\n"
+                        "Plug in the dongle and restart to enable EMG.",
+                    )
+                continue
+
+            t_ns, emg = item
             if self.is_recording:
                 self.emg_t_ns.append(t_ns)
                 self.emg_x.append(emg)
@@ -467,8 +480,6 @@ class RecordingPage(QtWidgets.QWidget):
             self._emg_buf_write = (self._emg_buf_write + 1) % self._emg_buf_len
             self._emg_buf_n = min(self._emg_buf_n + 1, self._emg_buf_len)
 
-            rect = np.abs(emg_arr)
-            self._emg_env = (1.0 - self.emg_env_alpha) * self._emg_env + self.emg_env_alpha * rect
 
     # ------------------------------------------------------------------
     # EMG live plot
@@ -494,17 +505,8 @@ class RecordingPage(QtWidgets.QWidget):
 
         y_raw = y * self.emg_gain + self.emg_offsets[None, :]
 
-        rect      = np.abs(y)
-        env       = np.empty_like(rect)
-        env_state = self._emg_env.copy()
-        for i in range(len(rect)):
-            env_state = (1.0 - self.emg_env_alpha) * env_state + self.emg_env_alpha * rect[i]
-            env[i]    = env_state
-        y_env = env * self.emg_gain + self.emg_offsets[None, :]
-
         for ch in range(8):
             self._emg_raw_curves[ch].setData(t, y_raw[:, ch])
-            self._emg_env_curves[ch].setData(t, y_env[:, ch])
 
         self.emg_plot.setXRange(max(0, t[-1] - self.emg_window_s), t[-1], padding=0)
 
@@ -518,7 +520,7 @@ class RecordingPage(QtWidgets.QWidget):
             return
 
         hand_mesh = visualization.generate_hand_mesh_from_joint_angles(
-            joint_angles=ja20, color="lightpink", flip=False, opacity=0.5,
+            joint_angles=ja20, color="lightpink", flip=True, opacity=0.5,
         )
         verts = np.stack([
             np.asarray(hand_mesh.x, dtype=np.float32),
@@ -560,7 +562,6 @@ class RecordingPage(QtWidgets.QWidget):
         if results.multi_hand_landmarks:
             lm  = results.multi_hand_landmarks[0]
             pts = np.array([[p.x, p.y, p.z] for p in lm.landmark], dtype=np.float32)
-            self.drawer.draw_landmarks(frame, lm, mp_hands_lib.solutions.hands.HAND_CONNECTIONS)
             angles20 = np.asarray(
                 landmark2angle.compute_hand_angles(pts, smoother=None), dtype=np.float32
             )
@@ -569,23 +570,37 @@ class RecordingPage(QtWidgets.QWidget):
         if self.is_recording:
             if self.video_writer is None:
                 self._init_video_writer(w, h)
-            self.video_writer.write(frame)
+            self.video_writer.write(frame)  # raw frame, no overlay
             self.video_frame_count += 1
 
-            if angles20 is not None:
-                self.angles_t_ns.append(time.perf_counter_ns())
-                self.angles_x.append(angles20)
+        # draw landmarks after saving raw frame
+        if results.multi_hand_landmarks:
+            lm = results.multi_hand_landmarks[0]
+            self.drawer.draw_landmarks(frame, lm, mp_hands_lib.solutions.hands.HAND_CONNECTIONS)
+
+        if self.is_recording and self.video_writer_annotated:
+            self.video_writer_annotated.write(frame)  # annotated frame
+
+        if self.is_recording and angles20 is not None:
+            self.angles_t_ns.append(time.perf_counter_ns())
+            self.angles_x.append(angles20)
 
         self._display_frame(frame)
 
     def _init_video_writer(self, w: int, h: int):
-        SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-        timestamp        = int(QtCore.QDateTime.currentMSecsSinceEpoch())
+        pid = self.participant_info.get("participant_id", "unknown")
+        participant_dir = SESSIONS_DIR / pid / self.stage
+        participant_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = int(QtCore.QDateTime.currentMSecsSinceEpoch())
+        fourcc    = cv2.VideoWriter_fourcc(*"mp4v")
+
         self.video_file  = f"capture_{timestamp}.mp4"
-        self.video_path  = str(SESSIONS_DIR / self.video_file)
-        self.video_writer = cv2.VideoWriter(
-            self.video_path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h)
-        )
+        self.video_path  = str(participant_dir / self.video_file)
+        self.video_writer = cv2.VideoWriter(self.video_path, fourcc, self.fps, (w, h))
+
+        self.video_file_annotated = f"capture_{timestamp}_annotated.mp4"
+        self.video_path_annotated = str(participant_dir / self.video_file_annotated)
+        self.video_writer_annotated = cv2.VideoWriter(self.video_path_annotated, fourcc, self.fps, (w, h))
 
     def _display_frame(self, frame_bgr):
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
@@ -622,8 +637,8 @@ class RecordingPage(QtWidgets.QWidget):
         self.angles_x.clear();  self.angles_t_ns.clear()
         self.emg_x.clear();     self.emg_t_ns.clear()
 
-        self.routine = self.combo_routine.currentText()
-        self.combo_routine.setEnabled(False)
+        self._protocol = Protocol()
+        self._toggle_setup(False)
         self.combo_gesture.setEnabled(False)
         self.radio_rec_left.setEnabled(False)
         self.radio_rec_right.setEnabled(False)
@@ -632,10 +647,10 @@ class RecordingPage(QtWidgets.QWidget):
 
         self.btn_record.setText("Stop & Save")
         self.btn_record.setStyleSheet("background-color:#d32f2f; color:white; font-weight:bold;")
-        self.lbl_status.setText("Recording...")
+        self.btn_discard.setVisible(True)
         self.lbl_timer.setText("00:00.0")
         self.lbl_tips.setVisible(False)
-        self._update_phase_card("REST0", "REST BASELINE", "Hand relaxed, no movement", 5.0, 5.0)
+        self._update_phase_card("REST0", "REST BASELINE", "Relax", 5.0, 5.0)
         self._record_timer.start()
 
     def _stop_recording(self):
@@ -645,10 +660,10 @@ class RecordingPage(QtWidgets.QWidget):
 
         self.btn_record.setText("Start Recording")
         self.btn_record.setStyleSheet("")
-        self.lbl_status.setText("Saving...")
+        self.btn_discard.setVisible(False)
         self.lbl_tips.setVisible(True)
+        self._toggle_setup(True)
 
-        self.combo_routine.setEnabled(True)
         self.combo_gesture.setEnabled(True)
         self.radio_rec_left.setEnabled(True)
         self.radio_rec_right.setEnabled(True)
@@ -658,15 +673,20 @@ class RecordingPage(QtWidgets.QWidget):
         if self.video_writer:
             self.video_writer.release()
             self.video_writer = None
+        if self.video_writer_annotated:
+            self.video_writer_annotated.release()
+            self.video_writer_annotated = None
 
         eff_fps = 0.0
         if self.video_path and self.video_start_time is not None:
             dur     = time.perf_counter() - self.video_start_time
             eff_fps = self.video_frame_count / max(dur, 1e-6)
             print(f"[VIDEO] {self.video_frame_count} frames, {dur:.1f}s, {eff_fps:.2f} fps")
-            remux_path = self.video_path.replace(".mp4", "_remux.mp4")
-            if remux_video(self.video_path, remux_path, eff_fps):
-                os.replace(remux_path, self.video_path)
+            for path in [self.video_path, self.video_path_annotated]:
+                if path and os.path.exists(path):
+                    remux_path = path.replace(".mp4", "_remux.mp4")
+                    if remux_video(path, remux_path, eff_fps):
+                        os.replace(remux_path, path)
 
         save_session(
             emg_x=self.emg_x,
@@ -680,19 +700,52 @@ class RecordingPage(QtWidgets.QWidget):
             dataset=self.dataset,
             sample_rate=self.sample_rate,
             video_file=self.video_file,
+            video_file_annotated=self.video_file_annotated,
             video_fps=eff_fps,
             handedness=self.participant_info.get("handedness", ""),
             age=self.participant_info.get("age", 0),
+            gender=self.participant_info.get("gender", ""),
         )
 
         self.recording_count += 1
         self._update_progress_label()
         self._refresh_session_label()
-        self.lbl_status.setText(f"Saved. Recording {self.recording_count} complete.")
         self.record_start_time = None
         self.lbl_timer.setText("00:00.0")
         self._reset_phase_card()
         self.recording_saved.emit()
+
+    def _discard_recording(self):
+        self._record_timer.stop()
+        self._drain_emg_queue()
+        self.is_recording = False
+
+        if self.video_writer:
+            self.video_writer.release()
+            self.video_writer = None
+        if self.video_writer_annotated:
+            self.video_writer_annotated.release()
+            self.video_writer_annotated = None
+        for path in [self.video_path, self.video_path_annotated]:
+            if path and os.path.exists(path):
+                os.remove(path)
+
+        self.emg_x.clear();     self.emg_t_ns.clear()
+        self.angles_x.clear();  self.angles_t_ns.clear()
+
+        self.btn_record.setText("Start Recording")
+        self.btn_record.setStyleSheet("")
+        self.btn_discard.setVisible(False)
+        self._toggle_setup(True)
+        self.combo_gesture.setEnabled(True)
+        self.radio_rec_left.setEnabled(True)
+        self.radio_rec_right.setEnabled(True)
+        self.field_session_label.setEnabled(True)
+        self.btn_finish.setEnabled(True)
+        self.lbl_tips.setVisible(True)
+        self.record_start_time = None
+        self.lbl_timer.setText("00:00.0")
+        self._reset_phase_card()
 
     # ------------------------------------------------------------------
     # Finish session
@@ -724,7 +777,7 @@ class RecordingPage(QtWidgets.QWidget):
         tenths  = int((elapsed % 1) * 10)
         self.lbl_timer.setText(f"{minutes:02d}:{seconds:02d}.{tenths}")
 
-        phase_key, action, hint, t_next, duration = phase_from_elapsed(elapsed, self.routine)
+        phase_key, action, hint, t_next, duration = self._protocol.phase_at(elapsed)
         self._update_phase_card(phase_key, action, hint, t_next, duration)
 
         if phase_key != self._last_phase_key:

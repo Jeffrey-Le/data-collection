@@ -14,9 +14,11 @@ def save_session(
     dataset="custom",
     sample_rate=200.0,
     video_file="",
+    video_file_annotated="",
     video_fps=0.0,
     handedness="",
     age=0,
+    gender="",
 ) -> str | None:
     """
     Saves buffers in Emg2PoseSessionData HDF5 format.
@@ -32,30 +34,33 @@ def save_session(
     if len(angles_x) < 5:
         print("Not enough angle frames to save.")
         return None
-    if len(emg_x) < 10:
-        print("Not enough EMG samples to save.")
-        return None
 
-    emg_x = np.asarray(emg_x,      dtype=np.float32)
-    emg_t = np.asarray(emg_t_ns,   dtype=np.int64)
-    ang_x = np.asarray(angles_x,   dtype=np.float32)
+    ang_x = np.asarray(angles_x,    dtype=np.float32)
     ang_t = np.asarray(angles_t_ns, dtype=np.int64)
-
-    emg_x = emg_x[np.argsort(emg_t)];  emg_t = np.sort(emg_t)
     ang_x = ang_x[np.argsort(ang_t)];  ang_t = np.sort(ang_t)
-
-    emg_t_s = emg_t.astype(np.float64) / 1e9
     ang_t_s = ang_t.astype(np.float64) / 1e9
 
     if len(ang_t_s) < 2:
         print("Not enough angle timestamps to align.")
         return None
 
-    # nearest-neighbour: align angles onto EMG timeline
-    idx          = np.clip(np.searchsorted(ang_t_s, emg_t_s, side="left"), 1, len(ang_t_s) - 1)
-    left         = idx - 1
-    choose_right = (ang_t_s[idx] - emg_t_s) < (emg_t_s - ang_t_s[left])
-    angles_aligned = ang_x[np.where(choose_right, idx, left)].astype(np.float32)
+    has_emg = len(emg_x) >= 10
+    if has_emg:
+        emg_x = np.asarray(emg_x,    dtype=np.float32)
+        emg_t = np.asarray(emg_t_ns, dtype=np.int64)
+        emg_x = emg_x[np.argsort(emg_t)];  emg_t = np.sort(emg_t)
+        emg_t_s = emg_t.astype(np.float64) / 1e9
+
+        # nearest-neighbour: align angles onto EMG timeline
+        idx          = np.clip(np.searchsorted(ang_t_s, emg_t_s, side="left"), 1, len(ang_t_s) - 1)
+        left         = idx - 1
+        choose_right = (ang_t_s[idx] - emg_t_s) < (emg_t_s - ang_t_s[left])
+        angles_aligned = ang_x[np.where(choose_right, idx, left)].astype(np.float32)
+    else:
+        print("No sEMG data — saving with zero-filled EMG on angle timeline.")
+        emg_t_s        = ang_t_s
+        emg_x          = np.zeros((len(ang_t_s), 8), dtype=np.float32)
+        angles_aligned  = ang_x
 
     N, C = emg_x.shape
     dt = np.dtype([
@@ -68,8 +73,9 @@ def save_session(
     ts["joint_angles"] = angles_aligned
     ts["emg"]          = emg_x
 
-    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = str(SESSIONS_DIR / f"{session}.hdf5")
+    session_dir = SESSIONS_DIR / str(user) / str(stage)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    out_path = str(session_dir / f"{session}.hdf5")
 
     with h5py.File(out_path, "w") as f:
         g = f.create_group("emg2pose")
@@ -83,12 +89,16 @@ def save_session(
         g.attrs["num_channels"] = int(C)
         g.attrs["sample_rate"]  = float(sample_rate)
         g.attrs["dataset"]      = str(dataset)
-        g.attrs["video_file"]   = str(video_file)
-        g.attrs["video_fps"]    = float(video_fps)
+        g.attrs["video_file"]            = str(video_file)
+        g.attrs["video_file_annotated"]  = str(video_file_annotated)
+        g.attrs["video_fps"]             = float(video_fps)
+        g.attrs["has_emg"]               = bool(has_emg)
         if handedness:
             g.attrs["handedness"] = str(handedness)
         if age:
             g.attrs["age"]        = int(age)
+        if gender:
+            g.attrs["gender"]     = str(gender)
 
     print("Saved:", out_path)
     return out_path

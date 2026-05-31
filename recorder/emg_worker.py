@@ -4,8 +4,12 @@ from pyomyo import Myo, emg_mode
 
 
 def myo_worker(q: mp.Queue):
-    m = Myo(mode=emg_mode.RAW)
-    m.connect()
+    try:
+        m = Myo(mode=emg_mode.RAW)
+        m.connect()
+    except ValueError as e:
+        q.put(None)  # sentinel: dongle not found
+        return
 
     def on_emg(emg, movement):
         q.put((time.perf_counter_ns(), list(emg)))

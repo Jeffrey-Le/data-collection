@@ -9,7 +9,6 @@ import pyqtgraph.opengl as gl
 import emg2pose.visualization as visualization
 
 MESH_UPDATE_EVERY = 3
-EMG_ENV_ALPHA = 0.05
 TICK_MS = 33
 
 
@@ -23,7 +22,7 @@ class ReviewPage(QtWidgets.QWidget):
         self._cap          = None
         self._hdf5_time    = None
         self._hdf5_angles  = None
-        self._hdf5_emg_env = None
+        self._hdf5_emg_raw = None
         self._video_fps    = 30.0
         self._duration     = 0.0
         self._t            = 0.0
@@ -83,9 +82,10 @@ class ReviewPage(QtWidgets.QWidget):
         lbl = QtWidgets.QLabel("Sessions")
         lbl.setStyleSheet("font-weight:bold; font-size:14px;")
         lv.addWidget(lbl)
-        self.session_list = QtWidgets.QListWidget()
-        self.session_list.currentItemChanged.connect(self._on_session_selected)
-        lv.addWidget(self.session_list)
+        self.session_tree = QtWidgets.QTreeWidget()
+        self.session_tree.setHeaderHidden(True)
+        self.session_tree.currentItemChanged.connect(self._on_session_selected)
+        lv.addWidget(self.session_tree)
         root.addWidget(left)
 
         # right
@@ -117,7 +117,7 @@ class ReviewPage(QtWidgets.QWidget):
         right.addLayout(vis_row)
 
         # EMG plot
-        self.emg_plot = pg.PlotWidget(title="EMG envelope (full session)")
+        self.emg_plot = pg.PlotWidget(title="EMG (full session)")
         self.emg_plot.setFixedHeight(180)
         self.emg_plot.showGrid(x=True, y=True, alpha=0.3)
         self.emg_plot.setLabel("bottom", "Time", units="s")
@@ -167,28 +167,48 @@ class ReviewPage(QtWidgets.QWidget):
     # ------------------------------------------------------------------
 
     def _scan_sessions(self):
-        self.session_list.clear()
+        self.session_tree.clear()
         if not self._sessions_dir.exists():
             return
-        files = sorted(
-            self._sessions_dir.glob("*.hdf5"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
+        participant_dirs = sorted(
+            [d for d in self._sessions_dir.iterdir() if d.is_dir()],
+            key=lambda d: d.name.lower(),
         )
-        for p in files:
-            item = QtWidgets.QListWidgetItem(p.stem)
-            item.setData(QtCore.Qt.UserRole, str(p))
-            self.session_list.addItem(item)
+        for p_dir in participant_dirs:
+            gesture_dirs = sorted(
+                [d for d in p_dir.iterdir() if d.is_dir()],
+                key=lambda d: d.name.lower(),
+            )
+            if not gesture_dirs:
+                continue
+            p_node = QtWidgets.QTreeWidgetItem(self.session_tree, [p_dir.name])
+            p_node.setExpanded(True)
+            font = p_node.font(0)
+            font.setBold(True)
+            p_node.setFont(0, font)
+            for g_dir in gesture_dirs:
+                files = sorted(
+                    g_dir.glob("*.hdf5"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                if not files:
+                    continue
+                g_node = QtWidgets.QTreeWidgetItem(p_node, [g_dir.name])
+                g_node.setExpanded(True)
+                for f in files:
+                    child = QtWidgets.QTreeWidgetItem(g_node, [f.stem])
+                    child.setData(0, QtCore.Qt.UserRole, str(f))
 
     def refresh(self):
-        current = self.session_list.currentItem()
-        current_path = current.data(QtCore.Qt.UserRole) if current else None
+        current = self.session_tree.currentItem()
+        current_path = current.data(0, QtCore.Qt.UserRole) if current else None
         self._scan_sessions()
         if current_path:
-            for i in range(self.session_list.count()):
-                it = self.session_list.item(i)
-                if it.data(QtCore.Qt.UserRole) == current_path:
-                    self.session_list.setCurrentItem(it)
+            it = self.session_tree.findItems("", QtCore.Qt.MatchContains | QtCore.Qt.MatchRecursive)
+            for item in it:
+                if item.data(0, QtCore.Qt.UserRole) == current_path:
+                    self.session_tree.setCurrentItem(item)
                     break
 
     # ------------------------------------------------------------------
@@ -198,7 +218,10 @@ class ReviewPage(QtWidgets.QWidget):
     def _on_session_selected(self, current, _previous):
         if current is None:
             return
-        self._load_session(Path(current.data(QtCore.Qt.UserRole)))
+        path = current.data(0, QtCore.Qt.UserRole)
+        if path is None:
+            return  # participant header node
+        self._load_session(Path(path))
 
     def _load_session(self, hdf5_path: Path):
         self._play_timer.stop()
@@ -216,8 +239,9 @@ class ReviewPage(QtWidgets.QWidget):
                 user       = g.attrs.get("user", "?")
                 side       = g.attrs.get("side", "?")
                 stage      = g.attrs.get("stage", "?")
-                video_file = g.attrs.get("video_file", "")
-                self._video_fps = float(g.attrs.get("video_fps", 30.0))
+                video_file            = g.attrs.get("video_file", "")
+                video_file_annotated  = g.attrs.get("video_file_annotated", "")
+                self._video_fps       = float(g.attrs.get("video_fps", 30.0))
         except Exception as e:
             self.lbl_header.setText(f"Error loading {hdf5_path.name}: {e}")
             return
@@ -229,34 +253,28 @@ class ReviewPage(QtWidgets.QWidget):
         n_samples, n_ch   = emg_raw.shape
         self._duration    = float(self._hdf5_time[-1])
 
-        # EMA envelope
-        env   = np.zeros_like(emg_raw)
-        state = np.zeros(n_ch, dtype=np.float32)
-        for i in range(n_samples):
-            state = (1 - EMG_ENV_ALPHA) * state + EMG_ENV_ALPHA * np.abs(emg_raw[i])
-            env[i] = state
-        self._hdf5_emg_env = env
-
         self.lbl_header.setText(
             f"{hdf5_path.stem}  ·  {user} · {side} · {stage}"
             f" · {int(self._duration)}s · {n_samples:,} samples"
         )
 
-        # plot static EMG curves with per-channel offset
-        ch_range = float(np.percentile(env, 95)) if env.size else 1.0
+        # plot raw EMG with per-channel offset
+        ch_range = float(np.percentile(np.abs(emg_raw), 95)) if emg_raw.size else 1.0
         offset_step = ch_range * 2.0 + 1e-4
         offsets = np.arange(n_ch, dtype=np.float32) * offset_step
         for ch in range(min(n_ch, 8)):
-            self._emg_curves[ch].setData(self._hdf5_time, env[:, ch] + offsets[ch])
+            self._emg_curves[ch].setData(self._hdf5_time, emg_raw[:, ch] + offsets[ch])
         for ch in range(n_ch, 8):
             self._emg_curves[ch].setData([], [])
         self.emg_plot.setXRange(0, self._duration, padding=0.01)
 
-        # companion video
-        if video_file:
-            vid_path = self._sessions_dir / video_file
-            if vid_path.exists():
-                self._cap = cv2.VideoCapture(str(vid_path))
+        # companion video — prefer annotated, fall back to raw
+        for fname in [video_file_annotated, video_file]:
+            if fname:
+                vid_path = hdf5_path.parent / fname
+                if vid_path.exists():
+                    self._cap = cv2.VideoCapture(str(vid_path))
+                    break
 
         # reset mesh
         if self._mesh_item is not None:
@@ -346,7 +364,7 @@ class ReviewPage(QtWidgets.QWidget):
 
     def _update_hand_mesh(self, ja20: np.ndarray):
         hand_mesh = visualization.generate_hand_mesh_from_joint_angles(
-            joint_angles=ja20, color="lightpink", flip=False, opacity=0.5,
+            joint_angles=ja20, color="lightpink", flip=True, opacity=0.5,
         )
         verts = np.stack([
             np.asarray(hand_mesh.x, dtype=np.float32),
