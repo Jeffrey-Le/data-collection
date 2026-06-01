@@ -73,7 +73,7 @@ def save_session(
     ts["joint_angles"] = angles_aligned
     ts["emg"]          = emg_x
 
-    session_dir = SESSIONS_DIR / str(user) / str(stage)
+    session_dir = SESSIONS_DIR / str(user) / str(stage) / str(session)
     session_dir.mkdir(parents=True, exist_ok=True)
     out_path = str(session_dir / f"{session}.hdf5")
 

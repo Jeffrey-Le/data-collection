@@ -187,18 +187,21 @@ class ReviewPage(QtWidgets.QWidget):
             font.setBold(True)
             p_node.setFont(0, font)
             for g_dir in gesture_dirs:
-                files = sorted(
-                    g_dir.glob("*.hdf5"),
-                    key=lambda p: p.stat().st_mtime,
+                session_dirs = sorted(
+                    [d for d in g_dir.iterdir() if d.is_dir()],
+                    key=lambda d: d.stat().st_mtime,
                     reverse=True,
                 )
-                if not files:
+                if not session_dirs:
                     continue
                 g_node = QtWidgets.QTreeWidgetItem(p_node, [g_dir.name])
                 g_node.setExpanded(True)
-                for f in files:
-                    child = QtWidgets.QTreeWidgetItem(g_node, [f.stem])
-                    child.setData(0, QtCore.Qt.UserRole, str(f))
+                for s_dir in session_dirs:
+                    hdf5 = next(s_dir.glob("*.hdf5"), None)
+                    if hdf5 is None:
+                        continue
+                    child = QtWidgets.QTreeWidgetItem(g_node, [s_dir.name])
+                    child.setData(0, QtCore.Qt.UserRole, str(hdf5))
 
     def refresh(self):
         current = self.session_tree.currentItem()

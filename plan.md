@@ -39,6 +39,7 @@
 **Problem:** All 8 EMG channels are plotted in the same colour with no indicator of whether the signal is active or just noise.
 
 **Plan:**
+
 - Define `EMG_ACTIVE_THRESHOLD = 50.0`.
 - Per channel, compute rolling max over last ~10 samples.
 - Above threshold → normal colour; below → grey `#aaaaaa`.
@@ -54,11 +55,11 @@
 **New timing:**
 
 | Cycle | OPEN | GRASP AND HOLD | Total |
-|-------|------|----------------|-------|
+| ----- | ---- | -------------- | ----- |
 | Short | 5 s  | 5 s            | 10 s  |
-| Long  | 5 s  | 8 s            | 13 s  |
+| Long  | 5 s  | 10 s           | 15 s  |
 
-4×13 + 4×10 = **92 s active** → 5 s REST + 92 s + 5 s REST = **102 s total**
+4×15 + 4×10 = **100 s active** → 5 s REST + 100 s + 5 s REST = **110 s total**
 
 **Files:** `recorder/protocol.py` — `_LONG_OPEN`, `_LONG_GRASP`, `_SHORT_OPEN`, `_SHORT_GRASP`, `_ACTIVE_END`, `_TOTAL`
 
@@ -83,6 +84,7 @@
 ## ⬜ 8. Gesture reference images in phase card
 
 **Plan:**
+
 - Add image panel (`QLabel`) inside the phase card below the instruction text.
 - Store images in `assets/gestures/<gesture>/<phase>.png`.
 - Load via `QPixmap` on phase change; hide gracefully if file missing.
@@ -94,6 +96,7 @@
 ## ✅ 9. Maximise instruction text, minimise distractions
 
 **Fix:**
+
 - `lbl_phase_instruction` → 64 px bold, centred, expands to fill card.
 - `phase_card` → `Expanding` size policy.
 - `lbl_phase_name` removed entirely.
@@ -106,15 +109,15 @@
 
 ## Implementation order
 
-| Priority | Item | Status |
-|----------|------|--------|
-| 1 | Raw video (no overlay) | ✅ Done |
-| 2 | Save both raw and annotated video | ✅ Done |
-| 2b | Review page shows annotated video | ✅ Done |
-| 3 | Right hand mesh | ✅ Done |
-| 6 | Graceful dongle not found error | ✅ Done |
-| 7 | Save without sEMG data | ✅ Done |
-| 9 | Maximise instruction text, minimise distractions | ✅ Done |
-| 4 | Colour EMG by threshold | ⬜ Pending |
-| 5 | Slow down protocol | ✅ Done |
-| 8 | Gesture reference images | ⬜ Pending (need image assets) |
+| Priority | Item                                             | Status                         |
+| -------- | ------------------------------------------------ | ------------------------------ |
+| 1        | Raw video (no overlay)                           | ✅ Done                        |
+| 2        | Save both raw and annotated video                | ✅ Done                        |
+| 2b       | Review page shows annotated video                | ✅ Done                        |
+| 3        | Right hand mesh                                  | ✅ Done                        |
+| 6        | Graceful dongle not found error                  | ✅ Done                        |
+| 7        | Save without sEMG data                           | ✅ Done                        |
+| 9        | Maximise instruction text, minimise distractions | ✅ Done                        |
+| 4        | Colour EMG by threshold                          | ⬜ Pending                     |
+| 5        | Slow down protocol                               | ✅ Done                        |
+| 8        | Gesture reference images                         | ⬜ Pending (need image assets) |

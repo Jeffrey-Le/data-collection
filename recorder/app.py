@@ -16,6 +16,9 @@ from recorder.emg_worker import myo_worker
 from recorder.protocol import Protocol
 from recorder.session import save_session, remux_video, SESSIONS_DIR
 
+ASSETS_DIR = Path(__file__).parent.parent / "assets"
+
+
 GESTURE_SETS = [
     "Grasp",
     "Index Pick",
@@ -243,44 +246,55 @@ class RecordingPage(QtWidgets.QWidget):
         self.lbl_progress.setStyleSheet("font-size:10px; color:#aaa;")
         layout.addWidget(self.lbl_progress)
 
-        # per-recording form (collapsible)
-        self.btn_setup_toggle = QtWidgets.QPushButton("▼  Recording setup")
-        self.btn_setup_toggle.setCheckable(True)
-        self.btn_setup_toggle.setChecked(True)
-        self.btn_setup_toggle.setFlat(True)
-        self.btn_setup_toggle.setStyleSheet(
-            "text-align:left; font-weight:normal; font-size:10px; color:#aaa; padding:2px 2px;"
-        )
-        self.btn_setup_toggle.toggled.connect(self._toggle_setup)
-        layout.addWidget(self.btn_setup_toggle)
-
         self.setup_body = QtWidgets.QWidget()
         rec_form = QtWidgets.QFormLayout(self.setup_body)
-        rec_form.setContentsMargins(4, 0, 4, 4)
-        rec_form.setSpacing(6)
+        rec_form.setContentsMargins(4, 8, 4, 8)
+        rec_form.setSpacing(16)
+        rec_form.setLabelAlignment(QtCore.Qt.AlignRight)
+
+        label_style = "font-size:16px;"
+        widget_style = "font-size:16px;"
 
         self.combo_gesture = QtWidgets.QComboBox()
         self.combo_gesture.addItems(GESTURE_SETS)
+        self.combo_gesture.setFixedHeight(40)
+        self.combo_gesture.setStyleSheet(widget_style)
         self.combo_gesture.currentIndexChanged.connect(self._refresh_session_label)
-        rec_form.addRow("Gesture set", self.combo_gesture)
+        lbl_gesture = QtWidgets.QLabel("Gesture set")
+        lbl_gesture.setStyleSheet(label_style)
+        rec_form.addRow(lbl_gesture, self.combo_gesture)
 
         side_w = QtWidgets.QWidget()
         side_l = QtWidgets.QHBoxLayout(side_w)
         side_l.setContentsMargins(0, 0, 0, 0)
+        side_l.setSpacing(16)
         self.radio_rec_left  = QtWidgets.QRadioButton("Left")
         self.radio_rec_right = QtWidgets.QRadioButton("Right")
+        self.radio_rec_left.setStyleSheet(widget_style)
+        self.radio_rec_right.setStyleSheet(widget_style)
         self.radio_rec_left.setChecked(True)
         side_l.addWidget(self.radio_rec_left)
         side_l.addWidget(self.radio_rec_right)
         side_l.addStretch()
         self.radio_rec_left.toggled.connect(self._refresh_session_label)
-        rec_form.addRow("Hand side", side_w)
+        lbl_side = QtWidgets.QLabel("Hand side")
+        lbl_side.setStyleSheet(label_style)
+        rec_form.addRow(lbl_side, side_w)
 
         self.field_session_label = QtWidgets.QLineEdit()
         self.field_session_label.setPlaceholderText("auto-generated")
-        rec_form.addRow("Session label", self.field_session_label)
+        self.field_session_label.setFixedHeight(40)
+        self.field_session_label.setStyleSheet(widget_style)
+        lbl_session = QtWidgets.QLabel("Session label")
+        lbl_session.setStyleSheet(label_style)
+        rec_form.addRow(lbl_session, self.field_session_label)
 
+        self.btn_start = QtWidgets.QPushButton("Start Recording")
+        self.btn_start.setFixedHeight(56)
+        self.btn_start.setStyleSheet("font-weight:bold; font-size:18px;")
+        self.btn_start.clicked.connect(self.toggle_recording)
         layout.addWidget(self.setup_body)
+        layout.addWidget(self.btn_start)
         self._refresh_session_label()
 
         # status + timer
@@ -305,14 +319,22 @@ class RecordingPage(QtWidgets.QWidget):
         card_l.addStretch(1)
 
         self.lbl_phase_instruction = QtWidgets.QLabel("")
-        self.lbl_phase_instruction.setStyleSheet("font-size:64px; font-weight:bold; color:#333;")
+        self.lbl_phase_instruction.setStyleSheet("font-size:60px; font-weight:bold; color:#333;")
         self.lbl_phase_instruction.setWordWrap(True)
         self.lbl_phase_instruction.setAlignment(QtCore.Qt.AlignCenter)
         card_l.addWidget(self.lbl_phase_instruction)
 
+        self.lbl_phase_image = QtWidgets.QLabel()
+        self.lbl_phase_image.setAlignment(QtCore.Qt.AlignCenter)
+        self.lbl_phase_image.setMaximumHeight(200)
+        self.lbl_phase_image.setVisible(False)
+        card_l.addWidget(self.lbl_phase_image)
+
         card_l.addStretch(1)
 
-        bar_row = QtWidgets.QHBoxLayout()
+        self.bar_row_widget = QtWidgets.QWidget()
+        bar_row = QtWidgets.QHBoxLayout(self.bar_row_widget)
+        bar_row.setContentsMargins(0, 0, 0, 0)
         bar_row.setSpacing(8)
 
         self.phase_bar = QtWidgets.QProgressBar()
@@ -332,14 +354,14 @@ class RecordingPage(QtWidgets.QWidget):
         self.lbl_phase_time.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         bar_row.addWidget(self.lbl_phase_time)
 
-        card_l.addLayout(bar_row)
+        card_l.addWidget(self.bar_row_widget)
         layout.addWidget(self.phase_card)
 
         # start/stop below the phase card
         rec_btn_row = QtWidgets.QHBoxLayout()
         rec_btn_row.setSpacing(6)
 
-        self.btn_record = QtWidgets.QPushButton("Start Recording")
+        self.btn_record = QtWidgets.QPushButton("Stop & Save")
         self.btn_record.setFixedHeight(44)
         self.btn_record.clicked.connect(self.toggle_recording)
         rec_btn_row.addWidget(self.btn_record)
@@ -369,19 +391,20 @@ class RecordingPage(QtWidgets.QWidget):
         btn_row.setSpacing(6)
 
         self.btn_review = QtWidgets.QPushButton("Review")
-        self.btn_review.setFixedHeight(26)
-        self.btn_review.setStyleSheet("font-size:12px;")
+        self.btn_review.setFixedHeight(44)
+        self.btn_review.setStyleSheet("font-size:16px;")
         self.btn_review.clicked.connect(self.review_requested)
         btn_row.addWidget(self.btn_review)
 
         self.btn_finish = QtWidgets.QPushButton("Finish Session")
-        self.btn_finish.setFixedHeight(26)
-        self.btn_finish.setStyleSheet("font-size:12px;")
+        self.btn_finish.setFixedHeight(44)
+        self.btn_finish.setStyleSheet("font-size:16px;")
         self.btn_finish.clicked.connect(self._on_finish_session)
         btn_row.addWidget(self.btn_finish)
 
         layout.addLayout(btn_row)
 
+        self._set_recording_ui(False)  # initial idle state
         return frame
 
     # ------------------------------------------------------------------
@@ -401,18 +424,51 @@ class RecordingPage(QtWidgets.QWidget):
     def _update_progress_label(self):
         self.lbl_progress.setText(f"Recording {self.recording_count} of 18")
 
-    def _toggle_setup(self, expanded: bool):
-        self.setup_body.setVisible(expanded)
-        self.btn_setup_toggle.setText(
-            "▼  Recording setup" if expanded else "▶  Recording setup"
-        )
+    def _set_recording_ui(self, recording: bool):
+        # shown only while recording
+        self.phase_card.setVisible(recording)
+        self.lbl_timer.setVisible(recording)
+        self.btn_record.setVisible(recording)
+        # shown only while not recording
+        self.setup_body.setVisible(not recording)
+        self.btn_start.setVisible(not recording)
+        self.btn_review.setVisible(not recording)
+        self.btn_finish.setVisible(not recording)
+        # always hidden
+        self.lbl_progress.setVisible(False)
+        self.lbl_tips.setVisible(False)
+
+    def _load_phase_image(self, phase_key: str):
+        gesture = getattr(self, "stage", "")
+        if phase_key in ("REST0", "REST1"):
+            candidates = [ASSETS_DIR / "relax.png"]
+        elif phase_key == "OPEN":
+            candidates = [ASSETS_DIR / "open.png"]
+        elif phase_key == "GRASP":
+            candidates = [ASSETS_DIR / f"{gesture}.png"]
+        else:
+            self.lbl_phase_image.setVisible(False)
+            return
+        for path in candidates:
+            if path.exists():
+                pix = QtGui.QPixmap(str(path))
+                self.lbl_phase_image.setPixmap(
+                    pix.scaledToHeight(
+                        min(200, pix.height()),
+                        QtCore.Qt.SmoothTransformation,
+                    )
+                )
+                self.lbl_phase_image.setVisible(True)
+                return
+        self.lbl_phase_image.setVisible(False)
 
     def _reset_phase_card(self):
         self.phase_card.setStyleSheet(
             "QFrame { background:#f5f5f5; border-radius:8px; border:none; }"
         )
         self.lbl_phase_instruction.setText("")
-        self.lbl_phase_instruction.setStyleSheet("font-size:64px; font-weight:bold; color:#aaa;")
+        self.lbl_phase_instruction.setStyleSheet("font-size:60px; font-weight:bold; color:#aaa;")
+        self.lbl_phase_image.setVisible(False)
         self.phase_bar.setValue(0)
         self.phase_bar.setStyleSheet(
             "QProgressBar { background:rgba(0,0,0,0.1); border:none; border-radius:3px; }"
@@ -425,10 +481,14 @@ class RecordingPage(QtWidgets.QWidget):
         self.phase_card.setStyleSheet(
             f"QFrame {{ background:{bg}; border-radius:8px; border:none; }}"
         )
+        if phase_key == "GRASP":
+            hint = f"{self.stage} and hold"
         self.lbl_phase_instruction.setText(hint)
         self.lbl_phase_instruction.setStyleSheet(
-            f"font-size:64px; font-weight:bold; color:{text};"
+            f"font-size:60px; font-weight:bold; color:{text};"
         )
+        if phase_key != getattr(self, "_last_phase_key", None):
+            self._load_phase_image(phase_key)
         self.phase_bar.setValue(int(t_next / max(duration, 1e-6) * 1000))
         self.phase_bar.setStyleSheet(
             "QProgressBar { background:rgba(0,0,0,0.1); border:none; border-radius:3px; }"
@@ -589,17 +649,16 @@ class RecordingPage(QtWidgets.QWidget):
 
     def _init_video_writer(self, w: int, h: int):
         pid = self.participant_info.get("participant_id", "unknown")
-        participant_dir = SESSIONS_DIR / pid / self.stage
-        participant_dir.mkdir(parents=True, exist_ok=True)
-        timestamp = int(QtCore.QDateTime.currentMSecsSinceEpoch())
-        fourcc    = cv2.VideoWriter_fourcc(*"mp4v")
+        session_dir = SESSIONS_DIR / pid / self.stage / self.session
+        session_dir.mkdir(parents=True, exist_ok=True)
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
 
-        self.video_file  = f"capture_{timestamp}.mp4"
-        self.video_path  = str(participant_dir / self.video_file)
+        self.video_file  = f"capture.mp4"
+        self.video_path  = str(session_dir / self.video_file)
         self.video_writer = cv2.VideoWriter(self.video_path, fourcc, self.fps, (w, h))
 
-        self.video_file_annotated = f"capture_{timestamp}_annotated.mp4"
-        self.video_path_annotated = str(participant_dir / self.video_file_annotated)
+        self.video_file_annotated = f"capture_annotated.mp4"
+        self.video_path_annotated = str(session_dir / self.video_file_annotated)
         self.video_writer_annotated = cv2.VideoWriter(self.video_path_annotated, fourcc, self.fps, (w, h))
 
     def _display_frame(self, frame_bgr):
@@ -638,18 +697,14 @@ class RecordingPage(QtWidgets.QWidget):
         self.emg_x.clear();     self.emg_t_ns.clear()
 
         self._protocol = Protocol()
-        self._toggle_setup(False)
+        self._set_recording_ui(True)
         self.combo_gesture.setEnabled(False)
         self.radio_rec_left.setEnabled(False)
         self.radio_rec_right.setEnabled(False)
         self.field_session_label.setEnabled(False)
-        self.btn_finish.setEnabled(False)
 
-        self.btn_record.setText("Stop & Save")
         self.btn_record.setStyleSheet("background-color:#d32f2f; color:white; font-weight:bold;")
         self.btn_discard.setVisible(True)
-        self.lbl_timer.setText("00:00.0")
-        self.lbl_tips.setVisible(False)
         self._update_phase_card("REST0", "REST BASELINE", "Relax", 5.0, 5.0)
         self._record_timer.start()
 
@@ -661,8 +716,7 @@ class RecordingPage(QtWidgets.QWidget):
         self.btn_record.setText("Start Recording")
         self.btn_record.setStyleSheet("")
         self.btn_discard.setVisible(False)
-        self.lbl_tips.setVisible(True)
-        self._toggle_setup(True)
+        self._set_recording_ui(False)
 
         self.combo_gesture.setEnabled(True)
         self.radio_rec_left.setEnabled(True)
@@ -736,13 +790,12 @@ class RecordingPage(QtWidgets.QWidget):
         self.btn_record.setText("Start Recording")
         self.btn_record.setStyleSheet("")
         self.btn_discard.setVisible(False)
-        self._toggle_setup(True)
+        self._set_recording_ui(False)
         self.combo_gesture.setEnabled(True)
         self.radio_rec_left.setEnabled(True)
         self.radio_rec_right.setEnabled(True)
         self.field_session_label.setEnabled(True)
         self.btn_finish.setEnabled(True)
-        self.lbl_tips.setVisible(True)
         self.record_start_time = None
         self.lbl_timer.setText("00:00.0")
         self._reset_phase_card()
