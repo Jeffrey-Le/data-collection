@@ -41,58 +41,60 @@ rob_emg/
 
 ## Setup
 
-### Original MediaPipe environment
+The repository keeps the original MediaPipe environment and provides two WiLoR environment variants:
 
-**1. Create the environment**
+| File | Environment | Use case |
+|------|-------------|----------|
+| `environment.yml` | `data-collection` | Original MediaPipe pipeline |
+| `environment-wilor.yml` | `data-collection-wilor` | Standard WiLoR setup on Linux or Windows with an NVIDIA GPU |
+| `environment-wilor-mac.yml` | `data-collection-wilor-mac` | macOS WiLoR setup using the tested CPU path |
+
+Create environments from the repository root so Conda can install the vendored `emg2pose` and UmeTrack packages.
+
+### Original MediaPipe environment
 
 ```bash
 conda env create -f environment.yml
 conda activate data-collection
 ```
 
-**2. Install emg2pose and UmeTrack** (vendored in this repo)
+### Standard WiLoR environment
+
+Use this environment on Linux or Windows systems with an NVIDIA GPU and compatible NVIDIA driver:
 
 ```bash
-pip install -e ./emg2pose
-pip install -e ./emg2pose/emg2pose/UmeTrack
+conda env create -f environment-wilor.yml
+conda activate data-collection-wilor
+```
+
+Verify CUDA before launching:
+
+```bash
+python -c "import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'No CUDA GPU')"
+```
+
+The expected result is `True` followed by the NVIDIA GPU name. CUDA is NVIDIA-only; systems with AMD graphics will not use this environment for GPU acceleration.
+
+Run the WiLoR setup check:
+
+```bash
+WILOR_ROOT="../WiLoR" python check_wilor_setup.py
+```
+
+On Windows PowerShell, set environment variables with `$env:`:
+
+```powershell
+$env:WILOR_ROOT = "..\WiLoR"
+python .\check_wilor_setup.py
 ```
 
 ### WiLoR environment on macOS
 
-The WiLoR backend has additional model and runtime dependencies. Use a separate environment so the original MediaPipe setup remains available.
+The macOS environment remains separate so the original MediaPipe setup and the standard CUDA setup are unaffected:
 
 ```bash
-conda create -n data-collection-wilor-mac python=3.10 pip -y
+conda env create -f environment-wilor-mac.yml
 conda activate data-collection-wilor-mac
-
-python -m pip install --upgrade pip wheel "setuptools==80.9.0"
-python -m pip install "torch==2.0.1" "torchvision==0.15.2"
-
-python -m pip install \
-  "numpy==1.26.4" \
-  "PyQt5==5.15.11" \
-  "mediapipe==0.10.21" \
-  "pyqtgraph==0.14.0" \
-  "PyOpenGL==3.1.0" \
-  h5py scipy av pandas tqdm plotly \
-  "pyomyo==0.0.5" \
-  omegaconf "hydra-core==1.3.2" \
-  "pytorch-lightning==2.0.9" \
-  "torchmetrics==1.1.2" \
-  "lightning-utilities==0.9.0" \
-  "pyrender==0.1.45" trimesh scikit-image \
-  "smplx==0.1.28" yacs timm einops pyrootutils \
-  hydra-submitit-launcher hydra-colorlog rich webdataset \
-  "ultralytics==8.1.34" \
-  "chumpy @ git+https://github.com/nim65s/chumpy.git@master"
-
-python -m pip uninstall -y \
-  opencv-python opencv-contrib-python \
-  opencv-python-headless opencv-contrib-python-headless
-python -m pip install --no-deps "opencv-contrib-python-headless==4.10.0.84"
-
-python -m pip install -e ./emg2pose
-python -m pip install -e ./emg2pose/emg2pose/UmeTrack
 ```
 
 Run the setup check before launching:
@@ -102,6 +104,12 @@ WILOR_ROOT="../WiLoR" python check_wilor_setup.py
 ```
 
 On macOS, allow camera access for Terminal, iTerm, or the Python host under **System Settings → Privacy & Security → Camera**.
+
+If an environment already exists, update it instead of recreating it:
+
+```bash
+conda env update -n data-collection-wilor-mac -f environment-wilor-mac.yml --prune
+```
 
 ## Running
 
@@ -113,6 +121,30 @@ Plug in the Myo dongle first, then launch:
 conda activate data-collection
 python collect.py
 ```
+
+### WiLoR backend on Linux or Windows
+
+Use the standard WiLoR environment on a system with an NVIDIA GPU. Both platforms run the same `collect_wilor.py` application and save the same WiLoR-derived 20-angle UmeTrack labels.
+
+Linux:
+
+```bash
+conda activate data-collection-wilor
+WILOR_ROOT="../WiLoR" WILOR_DEVICE=cuda python collect_wilor.py
+```
+
+Windows PowerShell:
+
+```powershell
+conda activate data-collection-wilor
+$env:WILOR_ROOT = "..\WiLoR"
+$env:WILOR_DEVICE = "cuda"
+python .\collect_wilor.py
+```
+
+For a vision-only test without a Myo armband, add `WILOR_DISABLE_EMG=1` on Linux or set `$env:WILOR_DISABLE_EMG = "1"` in PowerShell. Remove that variable before collecting training data.
+
+The CUDA environment requires an NVIDIA GPU and a compatible NVIDIA driver. AMD graphics cannot run CUDA; on an AMD-only Windows or Linux system, use CPU mode or process the recordings on another supported machine.
 
 ### WiLoR backend on macOS
 
@@ -301,7 +333,9 @@ data-collection/
 ├── collect.py              # original MediaPipe entry point
 ├── collect_wilor.py        # WiLoR entry point; reuses the original MainWindow
 ├── check_wilor_setup.py    # validates WiLoR paths, checkpoints, MANO, and device
-├── environment.yml
+├── environment.yml             # original MediaPipe environment
+├── environment-wilor.yml       # standard NVIDIA/CUDA WiLoR environment
+├── environment-wilor-mac.yml   # macOS CPU WiLoR environment
 ├── recorder/
 │   ├── app.py              # original MediaPipe RecordingPage
 │   ├── app_wilor.py        # WiLoR RecordingPage and CPU mesh preview
@@ -357,6 +391,7 @@ Before collecting training data, verify:
 
 ## Known limitations
 
+- The standard WiLoR environment requires an NVIDIA GPU for CUDA acceleration.
 - WiLoR inference is slow on a Mac CPU.
 - Apple MPS currently crashes in the WiLoR/MANO path on the tested setup.
 - The macOS-safe CPU mesh preview does not currently provide the original PyQtGraph drag-to-rotate interaction.
