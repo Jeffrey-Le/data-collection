@@ -1,14 +1,47 @@
 # data-collection
 
-Records synchronised **sEMG** (Myo armband, 8 channels, 200 Hz) and **hand joint angles** (webcam + MediaPipe, 20 DOF) and saves them as HDF5 files in the `emg2pose` dataset format, with a companion MP4 video.
+Records synchronised **sEMG** (Myo armband, 8 channels, 200 Hz) and **hand joint angles** (webcam, 20 DOF) and saves them as HDF5 files in the `emg2pose` dataset format, with a companion MP4 video.
+
+This branch provides two vision backends:
+
+- **MediaPipe** — the original pipeline, launched with `python collect.py`.
+- **WiLoR** — MANO-based 3D hand joints converted to the same 20-dimensional UmeTrack joint-angle representation, launched with `python collect_wilor.py`.
+
+The WiLoR outputs are monocular, model-derived **pseudo-labels**. The saved target format remains the same as the original repository, but the pose-estimation method is different.
 
 ## Requirements
 
+### Common
+
 - Myo armband + USB Bluetooth dongle
-- Webcam (index 0 by default)
+- Webcam (index 0 by default; WiLoR mode can auto-discover other indices)
 - Conda
 
+### WiLoR backend
+
+- A local checkout of [WiLoR](https://github.com/rolpotamias/WiLoR)
+- WiLoR detector checkpoint: `detector.pt`
+- WiLoR model checkpoint: `wilor_final.ckpt`
+- MANO right-hand model: `MANO_RIGHT.pkl`
+
+The model files are not included in this repository. `MANO_RIGHT.pkl` must be obtained under the MANO license.
+
+Recommended layout:
+
+```text
+rob_emg/
+├── data-collection/
+└── WiLoR/
+    ├── pretrained_models/
+    │   ├── detector.pt
+    │   └── wilor_final.ckpt
+    └── mano_data/
+        └── MANO_RIGHT.pkl
+```
+
 ## Setup
+
+### Original MediaPipe environment
 
 **1. Create the environment**
 
@@ -24,13 +57,106 @@ pip install -e ./emg2pose
 pip install -e ./emg2pose/emg2pose/UmeTrack
 ```
 
+### WiLoR environment on macOS
+
+The WiLoR backend has additional model and runtime dependencies. Use a separate environment so the original MediaPipe setup remains available.
+
+```bash
+conda create -n data-collection-wilor-mac python=3.10 pip -y
+conda activate data-collection-wilor-mac
+
+python -m pip install --upgrade pip wheel "setuptools==80.9.0"
+python -m pip install "torch==2.0.1" "torchvision==0.15.2"
+
+python -m pip install \
+  "numpy==1.26.4" \
+  "PyQt5==5.15.11" \
+  "mediapipe==0.10.21" \
+  "pyqtgraph==0.14.0" \
+  "PyOpenGL==3.1.0" \
+  h5py scipy av pandas tqdm plotly \
+  "pyomyo==0.0.5" \
+  omegaconf "hydra-core==1.3.2" \
+  "pytorch-lightning==2.0.9" \
+  "torchmetrics==1.1.2" \
+  "lightning-utilities==0.9.0" \
+  "pyrender==0.1.45" trimesh scikit-image \
+  "smplx==0.1.28" yacs timm einops pyrootutils \
+  hydra-submitit-launcher hydra-colorlog rich webdataset \
+  "ultralytics==8.1.34" \
+  "chumpy @ git+https://github.com/nim65s/chumpy.git@master"
+
+python -m pip uninstall -y \
+  opencv-python opencv-contrib-python \
+  opencv-python-headless opencv-contrib-python-headless
+python -m pip install --no-deps "opencv-contrib-python-headless==4.10.0.84"
+
+python -m pip install -e ./emg2pose
+python -m pip install -e ./emg2pose/emg2pose/UmeTrack
+```
+
+Run the setup check before launching:
+
+```bash
+WILOR_ROOT="../WiLoR" python check_wilor_setup.py
+```
+
+On macOS, allow camera access for Terminal, iTerm, or the Python host under **System Settings → Privacy & Security → Camera**.
+
 ## Running
+
+### Original MediaPipe backend
 
 Plug in the Myo dongle first, then launch:
 
 ```bash
 conda activate data-collection
 python collect.py
+```
+
+### WiLoR backend on macOS
+
+CPU mode is currently the reliable macOS path:
+
+```bash
+conda activate data-collection-wilor-mac
+WILOR_ROOT="../WiLoR" WILOR_DEVICE=cpu python collect_wilor.py
+```
+
+Apple MPS is not currently recommended for this pipeline because the WiLoR/MANO path can terminate inside native PyTorch MPS operations rather than returning a recoverable Python exception.
+
+For a camera and pose test without a Myo armband:
+
+```bash
+WILOR_ROOT="../WiLoR" \
+WILOR_DEVICE=cpu \
+WILOR_DISABLE_EMG=1 \
+python collect_wilor.py
+```
+
+`WILOR_DISABLE_EMG=1` is for vision testing only. Do not use recordings from this mode as EMG training data.
+
+The built-in Mac camera is sufficient. A RealSense camera is not required.
+
+### WiLoR options
+
+```bash
+# Force a camera index
+CAMERA_INDEX=0 python collect_wilor.py
+
+# Corrected WiLoR → UmeTrack thumb convention (default)
+WILOR_THUMB_CONVENTION=umetrack python collect_wilor.py
+
+# Mirror the on-screen preview only; saved labels are unchanged
+WILOR_PREVIEW_MIRROR=1 python collect_wilor.py
+
+# Adjust the CPU-rendered mesh viewpoint
+UMETRACK_VIEW_ELEVATION=24 \
+UMETRACK_VIEW_AZIMUTH=42 \
+python collect_wilor.py
+
+# Adjust detection confidence or crop rescaling
+WILOR_CONF=0.30 WILOR_RESCALE=2.0 python collect_wilor.py
 ```
 
 The app opens fullscreen. The Myo connects automatically on startup — if it fails, restart with the dongle plugged in.
@@ -61,10 +187,13 @@ Click **Begin Session →** to continue.
 
 ### 3. Recording
 
-This is the main data collection page. It is split into two halves:
+This is the main data collection page. It includes:
 
-- **Left** — live webcam feed showing the participant's hand.
-- **Right** — controls panel and real-time phase display.
+- **Live webcam feed** — the participant's hand and the selected vision backend.
+- **Hand mesh preview** — UmeTrack mesh reconstructed from the current 20-angle estimate.
+- **Controls panel** — recording setup and real-time phase display.
+
+In WiLoR mode, inference runs in a worker thread so the camera and user interface remain responsive. The raw WiLoR-derived angles are saved; smoothing is applied only to the on-screen mesh preview.
 
 #### Before recording
 
@@ -116,6 +245,8 @@ Browse all saved sessions from the left-hand list (most recent first). Selecting
 
 Use the playback controls to play/pause, skip ±5 s, scrub the timeline, or click directly on the EMG plot to jump to a time point. Press **← Back** to return to wherever you came from (landing or recording page).
 
+The current macOS-safe WiLoR viewer is CPU-rendered to avoid PyQtGraph and `pyrender` OpenGL-context failures. Its viewpoint can be configured through the `UMETRACK_VIEW_*` environment variables above.
+
 ---
 
 ## Gesture sets
@@ -152,34 +283,82 @@ Each HDF5 file follows the `Emg2PoseSessionData` schema:
 
 Joint angles are aligned to the EMG timeline via nearest-neighbour interpolation.
 
+Both backends save the same 20-dimensional target shape:
+
+```text
+MediaPipe: RGB → landmarks → 20 UmeTrack angles
+WiLoR:     RGB → hand detection → MANO 3D joints → 20 UmeTrack angles
+```
+
+The WiLoR conversion uses a corrected thumb CMC convention. Validate handedness and thumb motion before collecting final training data.
+
 ---
 
 ## File structure
 
 ```
 data-collection/
-├── collect.py              # entry point — MainWindow (QStackedWidget)
+├── collect.py              # original MediaPipe entry point
+├── collect_wilor.py        # WiLoR entry point; reuses the original MainWindow
+├── check_wilor_setup.py    # validates WiLoR paths, checkpoints, MANO, and device
 ├── environment.yml
 ├── recorder/
-│   ├── app.py              # RecordingPage
+│   ├── app.py              # original MediaPipe RecordingPage
+│   ├── app_wilor.py        # WiLoR RecordingPage and CPU mesh preview
+│   ├── wilor_backend.py    # WiLoR inference and 20-angle conversion
 │   ├── protocol.py         # phase_from_elapsed(), ROUTINES
 │   ├── session.py          # save_session() → HDF5 + MP4
-│   ├── review.py           # ReviewPage
+│   ├── review.py           # original ReviewPage
+│   ├── review_wilor.py     # macOS-safe no-OpenGL ReviewPage
 │   ├── emg_worker.py       # Myo EMG subprocess
 │   └── pages/
 │       ├── landing.py      # LandingPage
 │       └── participant.py  # ParticipantInfoPage
 ├── kinematics/
-│   ├── landmark2angle.py   # MediaPipe landmarks → 20-DOF joint angles
+│   ├── landmark2angle.py   # original MediaPipe angle conversion + smoothing helpers
 │   └── angles.py           # angle primitives
 ├── emg2pose/               # vendored emg2pose (Meta) + UmeTrack
 └── sessions/               # recorded data (gitignored)
 ```
 
+## WiLoR implementation notes
+
+- `collect.py` and `recorder/app.py` remain available for the original MediaPipe path.
+- `collect_wilor.py` substitutes `RecordingPage` and `ReviewPage` at launch without changing the original entry point.
+- WiLoR loads with `init_renderer=False`; its internal `pyrender` renderer is not created.
+- The live and review meshes are CPU-rendered to avoid OpenGL-context crashes seen on macOS.
+- Raw angles are stored without display smoothing.
+- Camera discovery supports macOS AVFoundation, Linux V4L2, and Windows DirectShow/MSMF.
+- WiLoR failures are written to `wilor_error.log`.
+
+## Validation before data collection
+
+Before collecting training data, verify:
+
+1. The Myo connects and the saved HDF5 contains nonzero 8-channel EMG.
+2. `joint_angles` has shape `(N, 20)`.
+3. Pose and EMG timestamps are monotonic and correctly aligned.
+4. Thumb opposition/abduction, MCP flexion, and IP flexion move in the expected directions.
+5. The selected left/right hand agrees with the detected hand.
+6. The MP4 and HDF5 filenames refer to the same recording.
+7. Vision-only sessions created with `WILOR_DISABLE_EMG=1` are not used for EMG training.
+
 ## Dependencies note
 
 | Package | Version | Reason pinned |
 |---------|---------|---------------|
-| mediapipe | 0.10.21 | Newer versions removed the `solutions` API |
-| opencv-python | 4.10.0.84 | Must stay below 4.13 (numpy < 2 constraint from mediapipe) |
-| torch | CPU build | Only needed for `emg2pose.visualization` forward kinematics |
+| mediapipe | 0.10.21 | Original backend; newer versions removed the `solutions` API |
+| opencv-contrib-python-headless | 4.10.0.84 | Avoids loading a second Qt plugin stack into the PyQt application |
+| numpy | 1.26.4 | Compatible with the tested PyTorch 2.0 and MediaPipe stack |
+| torch | 2.0.1 | Matches the tested WiLoR checkpoint and Lightning stack |
+| torchvision | 0.15.2 | Compatible with PyTorch 2.0.1 |
+| pytorch-lightning | 2.0.9 | Compatible with the tested WiLoR checkpoint loader |
+| ultralytics | 8.1.34 | Hand detector used before WiLoR inference |
+
+## Known limitations
+
+- WiLoR inference is slow on a Mac CPU.
+- Apple MPS currently crashes in the WiLoR/MANO path on the tested setup.
+- The macOS-safe CPU mesh preview does not currently provide the original PyQtGraph drag-to-rotate interaction.
+- WiLoR, MANO, and detector checkpoint files are not distributed with this repository.
+- WiLoR labels are monocular pseudo-labels and should be validated before use as EMG supervision.
