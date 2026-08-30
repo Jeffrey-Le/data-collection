@@ -1,6 +1,0 @@
-Traceback (most recent call last):
-  File "/Users/crolwick/Desktop/rob_emg/data-collection/recorder/app_wilor.py", line 57, in infer
-    result = self.backend.predict(
-  File "/Users/crolwick/Desktop/rob_emg/data-collection/recorder/wilor_backend.py", line 428, in predict
-    batch = self._prepare_batch(batch)
-AttributeError: 'WiLoRInference' object has no attribute '_prepare_batch'

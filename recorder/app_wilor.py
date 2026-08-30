@@ -16,6 +16,7 @@ from typing import Any, Dict
 import cv2
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
+import pyqtgraph.opengl as gl
 
 import emg2pose.visualization as visualization
 from kinematics import landmark2angle
@@ -190,6 +191,68 @@ class RecordingPage(BaseRecordingPage):
         super()._start_emg()
 
     def _build_mesh_panel(self):
+        # Dual interactive OpenGL MANO diagnostic.
+        self._show_native_mano = (
+            os.environ.get('WILOR_SHOW_NATIVE_MANO', '0') == '1'
+        )
+
+        if self._show_native_mano:
+            print('[UI] Dual interactive OpenGL MANO diagnostic: UmeTrack + native MANO')
+            self._use_opengl_mesh = True
+            self._mano_mesh_item = None
+            self._mano_faces_gl = None
+
+            panel = QtWidgets.QWidget()
+            layout = QtWidgets.QHBoxLayout(panel)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(8)
+
+            def make_gl_preview(title: str, distance: float = 300.0):
+                holder = QtWidgets.QWidget()
+                column = QtWidgets.QVBoxLayout(holder)
+                column.setContentsMargins(0, 0, 0, 0)
+
+                heading = QtWidgets.QLabel(title)
+                heading.setAlignment(QtCore.Qt.AlignCenter)
+                heading.setStyleSheet('font-weight:bold; color:#bbb;')
+
+                view = gl.GLViewWidget()
+                view.setMinimumSize(300, 240)
+                view.setSizePolicy(
+                    QtWidgets.QSizePolicy.Expanding,
+                    QtWidgets.QSizePolicy.Expanding,
+                )
+                view.opts['distance'] = float(distance)
+
+                grid = gl.GLGridItem()
+                grid.scale(20, 20, 1)
+                view.addItem(grid)
+
+                column.addWidget(heading)
+                column.addWidget(view, 1)
+                return holder, view
+
+            umetrack_holder, self.glview = make_gl_preview(
+                'WiLoR -> 20 DOF -> UmeTrack'
+            )
+            mano_holder, self.mano_glview = make_gl_preview(
+                'WiLoR native MANO (pre-adapter)'
+            )
+
+            layout.addWidget(umetrack_holder, 1)
+            layout.addWidget(mano_holder, 1)
+            return panel
+
+        default_opengl = '0' if sys.platform == 'darwin' else '1'
+        self._use_opengl_mesh = (
+            os.environ.get('WILOR_USE_OPENGL', default_opengl) == '1'
+        )
+
+        if self._use_opengl_mesh:
+            print('[UI] Using interactive OpenGL UmeTrack mesh viewer')
+            return super()._build_mesh_panel()
+
+        print('[UI] Using CPU UmeTrack mesh preview')
         self.glview = None
         self.mesh_preview = QtWidgets.QLabel()
         self.mesh_preview.setMinimumSize(320, 240)
@@ -246,6 +309,12 @@ class RecordingPage(BaseRecordingPage):
             is_right=bool(result['is_right']),
         )
 
+        if getattr(self, '_show_native_mano', False):
+            if 'mano_vertices' in result and 'mano_faces' in result:
+                self._update_mano_mesh(
+                    result['mano_vertices'],
+                    result['mano_faces'],
+                )
         same_recording = (
             result.get('recording_requested', False)
             and self.is_recording
@@ -285,7 +354,7 @@ class RecordingPage(BaseRecordingPage):
         )
         return rz @ rx @ ry
 
-    def _render_mesh_cpu(self, vertices, faces):
+    def _render_mesh_cpu(self, vertices, faces, title='WiLoR -> UmeTrack (CPU preview)'):
         width = max(int(self.mesh_preview.width()), 480)
         height = max(int(self.mesh_preview.height()), 360)
         image = np.full((height, width, 3), 17, dtype=np.uint8)
@@ -350,7 +419,7 @@ class RecordingPage(BaseRecordingPage):
 
         cv2.putText(
             image,
-            'WiLoR -> UmeTrack (CPU preview)',
+            title,
             (14, 24),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.52,
@@ -361,6 +430,94 @@ class RecordingPage(BaseRecordingPage):
         if os.environ.get('WILOR_PREVIEW_MIRROR', '0') == '1':
             image = cv2.flip(image, 1)
         return image
+
+    def _update_mano_mesh(self, vertices, faces):
+        # Native WiLoR/MANO geometry with display-only temporal smoothing.
+        if not getattr(self, '_show_native_mano', False):
+            return
+        if not hasattr(self, 'mano_glview') or self.mano_glview is None:
+            return
+
+        vertices = np.ascontiguousarray(vertices, dtype=np.float32)
+        faces = np.ascontiguousarray(faces, dtype=np.int32)
+
+        if vertices.ndim != 2 or vertices.shape[1] != 3:
+            raise ValueError(f'Invalid MANO vertices: {vertices.shape}')
+        if faces.ndim != 2 or faces.shape[1] != 3:
+            raise ValueError(f'Invalid MANO faces: {faces.shape}')
+        if not np.isfinite(vertices).all():
+            raise ValueError('MANO vertices contain NaN or infinity')
+
+        # Remove global translation before smoothing. This comparison is about
+        # articulation, not camera-space translation jitter.
+        centered = vertices - vertices.mean(axis=0, keepdims=True)
+
+        span = float(np.max(np.ptp(centered, axis=0)))
+        if span > 1e-8:
+            target_span = float(
+                os.environ.get('WILOR_MANO_DISPLAY_SPAN', '160.0')
+            )
+            centered = centered * (target_span / span)
+
+        # Display-only EMA on corresponding MANO vertices.
+        # alpha=1 -> raw; alpha=0.45 -> balanced; alpha=0.25 -> smoother.
+        alpha = float(os.environ.get('WILOR_MANO_DISPLAY_ALPHA', '0.45'))
+        alpha = float(np.clip(alpha, 0.0, 1.0))
+
+        previous = getattr(self, '_mano_display_vertices', None)
+        if previous is None or previous.shape != centered.shape:
+            display = centered.copy()
+        else:
+            max_step = float(
+                os.environ.get('WILOR_MANO_DISPLAY_MAX_STEP', '35.0')
+            )
+            delta = centered - previous
+            lengths = np.linalg.norm(delta, axis=1, keepdims=True)
+
+            if max_step > 0:
+                step_scale = np.minimum(
+                    1.0,
+                    max_step / np.maximum(lengths, 1e-8),
+                )
+                candidate = previous + delta * step_scale
+            else:
+                candidate = centered
+
+            display = (
+                alpha * candidate
+                + (1.0 - alpha) * previous
+            ).astype(np.float32)
+
+        self._mano_display_vertices = np.ascontiguousarray(
+            display,
+            dtype=np.float32,
+        )
+
+        if os.environ.get('WILOR_MANO_VIEW_FLIP_X', '0') == '1':
+            display = display.copy()
+            display[:, 0] *= -1.0
+        if os.environ.get('WILOR_MANO_VIEW_FLIP_Y', '0') == '1':
+            display = display.copy()
+            display[:, 1] *= -1.0
+        if os.environ.get('WILOR_MANO_VIEW_FLIP_Z', '0') == '1':
+            display = display.copy()
+            display[:, 2] *= -1.0
+
+        if self._mano_mesh_item is None:
+            self._mano_faces_gl = faces.copy()
+            self._mano_mesh_item = gl.GLMeshItem(
+                vertexes=display,
+                faces=self._mano_faces_gl,
+                smooth=True,
+                drawEdges=True,
+                color=QtGui.QColor(182, 210, 255, 210),
+            )
+            self.mano_glview.addItem(self._mano_mesh_item)
+        else:
+            self._mano_mesh_item.setMeshData(
+                vertexes=display,
+                faces=self._mano_faces_gl,
+            )
 
     def _get_display_profile(self, is_right: bool | None):
         # Default keeps the exact profile behavior that was tested. Enable
@@ -382,6 +539,13 @@ class RecordingPage(BaseRecordingPage):
         return self._cpu_profile
 
     def _update_hand_mesh(self, ja20, is_right=None):
+        if getattr(self, '_use_opengl_mesh', False):
+            # The original GLViewWidget supports drag-to-rotate, wheel zoom,
+            # and pan. It consumes the same 20-angle UmeTrack representation.
+            return super()._update_hand_mesh(
+                np.asarray(ja20, dtype=np.float32)
+            )
+
         profile = self._get_display_profile(is_right)
         faces = np.ascontiguousarray(
             self._to_numpy(profile.mesh_triangles),

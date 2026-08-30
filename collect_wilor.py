@@ -1,4 +1,9 @@
-"""Launch the data-collection UI with WiLoR and no OpenGL widgets."""
+"""Launch the data-collection UI with WiLoR.
+
+Linux and Windows use the original interactive OpenGL mesh and full session
+review by default. macOS keeps the stable CPU/no-OpenGL path by default.
+Set WILOR_USE_OPENGL=0 or 1 to override the platform default.
+"""
 from __future__ import annotations
 
 import os
@@ -18,7 +23,19 @@ os.environ.setdefault('WILOR_THUMB_CONVENTION', 'umetrack')
 
 import collect as original_app
 from recorder.app_wilor import RecordingPage
-from recorder.review_wilor import ReviewPage
+
+_default_opengl = '0' if sys.platform == 'darwin' else '1'
+_use_opengl = os.environ.get('WILOR_USE_OPENGL', _default_opengl) == '1'
+
+if _use_opengl:
+    # The original review page already replays video, 20-angle mesh, and EMG.
+    # It is pose-backend agnostic, so it works for both MediaPipe and WiLoR
+    # sessions as long as the HDF5/session schema is unchanged.
+    from recorder.review import ReviewPage
+    print('[UI] Full interactive session review enabled')
+else:
+    from recorder.review_wilor import ReviewPage
+    print('[UI] No-OpenGL session browser enabled')
 
 # collect.MainWindow resolves these module globals when instantiated.
 original_app.RecordingPage = RecordingPage

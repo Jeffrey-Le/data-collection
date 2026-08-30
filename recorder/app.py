@@ -41,7 +41,7 @@ class RecordingPage(QtWidgets.QWidget):
     recording_saved  = QtCore.pyqtSignal()
     review_requested = QtCore.pyqtSignal()
 
-    def __init__(self, cam_index=0, fps=21.1):
+    def __init__(self, cam_index=4, fps=21.1):
         super().__init__()
         self.fps = fps
 
@@ -81,16 +81,53 @@ class RecordingPage(QtWidgets.QWidget):
     # Initialisation
     # ------------------------------------------------------------------
 
-    def _init_camera(self, cam_index):
-        self.cap               = cv2.VideoCapture(cam_index)
-        self.video_writer            = None
-        self.video_path              = None
-        self.video_file              = ""
-        self.video_writer_annotated  = None
-        self.video_path_annotated    = None
-        self.video_file_annotated    = ""
-        self.video_frame_count       = 0
-        self.video_start_time        = None
+    def _init_camera(self, cam_index=4):
+        index = int(os.environ.get("CAMERA_INDEX", cam_index))
+
+        self.cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
+
+        if not self.cap.isOpened():
+            raise RuntimeError(f"Could not open RGB camera /dev/video{index}")
+
+        # RealSense RGB endpoint /dev/video4 supports YUYV at 640x480, 30 FPS.
+        self.cap.set(
+            cv2.CAP_PROP_FOURCC,
+            cv2.VideoWriter_fourcc(*"YUYV"),
+        )
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        self.cap.set(cv2.CAP_PROP_FPS, 30)
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        self.cam_index = index
+
+        # Warm up the RealSense color stream.
+        frame = None
+        for _ in range(30):
+            ok, frame = self.cap.read()
+            if ok and frame is not None and frame.size:
+                break
+
+        if frame is None:
+            self.cap.release()
+            self.cap = None
+            raise RuntimeError(
+                f"/dev/video{index} opened but did not return RGB frames"
+            )
+
+        print(
+            f"[VISION] RealSense RGB camera /dev/video{index}: "
+            f"{frame.shape[1]}x{frame.shape[0]}"
+        )
+
+        self.video_writer = None
+        self.video_path = None
+        self.video_file = ""
+        self.video_writer_annotated = None
+        self.video_path_annotated = None
+        self.video_file_annotated = ""
+        self.video_frame_count = 0
+        self.video_start_time = None
 
     def _init_mediapipe(self):
         self.hands = mp_hands_lib.solutions.hands.Hands(
@@ -501,9 +538,18 @@ class RecordingPage(QtWidgets.QWidget):
     # ------------------------------------------------------------------
 
     def _start_emg(self):
-        self.emg_proc = mp.Process(target=myo_worker, args=(self.emg_q,))
+        if os.environ.get("WILOR_DISABLE_EMG", "0") == "1":
+            self.emg_proc = None
+            print("[EMG] Disabled — MediaPipe vision-only mode")
+            return
+
+        self.emg_proc = mp.Process(
+            target=myo_worker,
+            args=(self.emg_q,),
+        )
         self.emg_proc.start()
         self._emg_drain_timer.start()
+        
 
     def _stop_emg(self):
         self._emg_drain_timer.stop()
@@ -611,7 +657,12 @@ class RecordingPage(QtWidgets.QWidget):
 
     def on_frame(self):
         ok, frame = self.cap.read()
-        if not ok:
+
+        if not ok or frame is None:
+            print(
+                f"[VISION] MediaPipe camera "
+                f"{getattr(self, 'cam_index', '?')} frame read failed"
+            )
             return
 
         frame   = cv2.flip(frame, 1)
@@ -623,9 +674,16 @@ class RecordingPage(QtWidgets.QWidget):
             lm  = results.multi_hand_landmarks[0]
             pts = np.array([[p.x, p.y, p.z] for p in lm.landmark], dtype=np.float32)
             angles20 = np.asarray(
-                landmark2angle.compute_hand_angles(pts, smoother=None), dtype=np.float32
+                landmark2angle.compute_hand_angles(pts, smoother=None),
+                dtype=np.float32,
             )
-            self._update_hand_mesh(angles20)
+
+            display_angles20 = np.asarray(
+                self.smoother(angles20),
+                dtype=np.float32,
+            )
+
+            self._update_hand_mesh(display_angles20)
 
         if self.is_recording:
             if self.video_writer is None:

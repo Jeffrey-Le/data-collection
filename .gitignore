@@ -1,17 +1,22 @@
 # Python
 __pycache__/
 *.py[cod]
-*.egg-info/
 
-# Conda
-.conda/
+# Local backups / experimental files
+*.bak
+*.bak_*
+*.bak*
+*.experimental.py
 
-# Sessions output
+# Logs
+*.log
+
+# Collected / generated data
 sessions/
+comparison_runs/
+mp_wilor_benchmark/
 
-# IDE
+# OS/editor
+.DS_Store
 .vscode/
 .idea/
-
-# Claude Code local data
-.claude/

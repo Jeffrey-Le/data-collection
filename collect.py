@@ -16,7 +16,7 @@ class MainWindow(QtWidgets.QWidget):
         self._stack       = QtWidgets.QStackedWidget()
         self._landing     = LandingPage()
         self._participant = ParticipantInfoPage()
-        self._recording   = RecordingPage(cam_index=0, fps=21.1)
+        self._recording   = RecordingPage(cam_index=1, fps=21.1)
         self._review      = ReviewPage(SESSIONS_DIR)
 
         self._stack.addWidget(self._landing)      # 0
